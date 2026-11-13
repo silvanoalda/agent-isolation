@@ -400,6 +400,30 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
     sbx_context=""
     [ -n "$sbx_guide" ] && sbx_context=" sbx is not installed or not usable on this host; the warning shows the steps to fix it. If the developer wants to set it up, guide them through those steps, and have them run commands that need sudo or a browser login themselves with ! rather than running them yourself."
 
+    # What this session can reach right now, checked on the spot and shown while there is no
+    # analysis to show (first start, or a tracked copy). Only whether each file exists is
+    # tested: nothing is opened, and the answer is the same at every start.
+    host_facts=""
+    ssh_keys="$(find "$HOME/.ssh" -maxdepth 1 -type f -name 'id_*' ! -name '*.pub' 2>/dev/null | wc -l | tr -d ' ')"
+    [ "${ssh_keys:-0}" -gt 0 ] \
+        && host_facts+="  • $ssh_keys SSH private key(s) in ~/.ssh: the servers and git remotes they open.\n"
+    [ -w "$sysroot/var/run/docker.sock" ] \
+        && host_facts+="  • The Docker socket is writable: root-equivalent on this host.\n"
+    logins=""
+    [ -s "$HOME/.config/gh/hosts.yml" ] && logins+=", GitHub CLI"
+    [ -s "$HOME/.git-credentials" ] && logins+=", git credentials"
+    [ -s "$HOME/.aws/credentials" ] && logins+=", AWS"
+    [ -d "$HOME/.config/gcloud" ] && logins+=", Google Cloud"
+    [ -d "$HOME/.azure" ] && logins+=", Azure"
+    [ -s "$HOME/.kube/config" ] && logins+=", Kubernetes"
+    [ -s "$HOME/.docker/config.json" ] && logins+=", Docker registries"
+    [ -s "$HOME/.npmrc" ] && logins+=", npm"
+    [ -s "$HOME/.netrc" ] && logins+=", .netrc"
+    [ -n "$logins" ] && host_facts+="  • Stored logins: ${logins#, }.\n"
+    [ -f "$project_dir/.env" ] && host_facts+="  • This project's .env file and the secrets in it.\n"
+    [ -f "$project_dir/.mcp.json" ] \
+        && host_facts+="  • MCP servers from .mcp.json start with your privileges.\n"
+
     rule="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     msg="\n🛑🛑🛑  NOT RUNNING ISOLATED  🛑🛑🛑\n$rule\n"
     msg+="⚠️  Claude Code runs on your host with YOUR user privileges.\n\n"
@@ -407,9 +431,14 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
         msg+="⚠️  $risks_rel is committed to git, so it may not come from you:\n"
         msg+="    ignored. Remove it from the repository that tracks it (git rm).\n\n"
     fi
-    if [ -s "$risks_file" ] && [ -z "$risks_tracked" ]; then
+    analysis_shown=""
+    [ -s "$risks_file" ] && [ -z "$risks_tracked" ] && analysis_shown=1
+    if [ -n "$analysis_shown" ]; then
         msg+="$(json_escape_file "$risks_file")"
-    elif [ -z "$risks_pending" ] && [ -z "$refresh_context" ]; then
+    elif [ -n "$host_facts" ]; then
+        msg+="Found on this host, within reach of this session:\n$host_facts\n"
+    fi
+    if [ -z "$analysis_shown" ] && [ -z "$risks_pending" ] && [ -z "$refresh_context" ]; then
         # Generic fallback only when no analysis is on its way (a tracked copy is never regenerated);
         # otherwise the 🔄 line below announces it.
         msg+="Real risks here:\n"
