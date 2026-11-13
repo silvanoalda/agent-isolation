@@ -14,7 +14,7 @@ fi
 [ -n "$dir" ] || dir="$PWD"
 
 # The analyse run holds this lock while it works (see isolation-check.sh); stale ones expire there too.
-lock="${TMPDIR:-/tmp}/agent-isolation-$(printf '%s' "$dir" | cksum | cut -d' ' -f1).lock"
+lock="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-isolation/locks/$(printf '%s' "$dir" | cksum | cut -d' ' -f1).lock"
 [ -d "$lock" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ] || exit 0
 
 frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)

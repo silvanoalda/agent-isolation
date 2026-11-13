@@ -133,6 +133,8 @@ assert_not_contains() { case "$1" in *"$2"*) fail "$3: unexpected '$2'" ;; *) ok
 assert_json() { printf '%s' "$out" | jq -e . >/dev/null 2>&1 && ok || fail "stdout is not valid JSON: $out"; }
 assert_silent() { [ -z "$out" ] && [ -z "$err" ] && ok || fail "expected no output, got '$out' '$err'"; }
 gcommit() { git -C "$proj" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
+# Lock of the analyse run for a project, as the hook and the status line segment build it.
+lock_of() { printf '%s' "$t/cfg/agent-isolation/locks/$(printf '%s' "$1" | cksum | cut -d' ' -f1).lock"; }
 
 # --- main run ---------------------------------------------------------------------------------
 
@@ -187,6 +189,70 @@ extra_env=(AGENT_ISOLATION_MAX_AGE_MINUTES=60)
 run_hook
 assert_contains "$(msg)" "running in the background" "older than max age"
 
+fingerprint_of() { printf '%s' "$t/cfg/agent-isolation/fingerprints/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
+calls() { wc -l <"$FAKE_LOG" | tr -d ' '; }
+
+setup "analysis kept while the files it is based on are unchanged"
+printf 'services: {}\n' >"$proj/docker-compose.yml"; printf 'x\n' >"$proj/app.js"
+git -C "$proj" add -A && gcommit "start"
+run_hook analyse
+assert_eq "$code" 2 "generated"
+assert_eq "$([ -s "$(fingerprint_of "$proj")" ] && echo saved)" saved "fingerprint saved"
+touch -d '2 days ago' "$risks"
+run_hook
+assert_not_contains "$(msg)" "🔄" "no refresh after a day"
+run_hook analyse
+assert_eq "$code" 0 "exit"; assert_silent
+printf 'y\n' >"$proj/app.js"; printf 'z\n' >"$proj/new.js"
+run_hook analyse
+assert_eq "$code" 0 "exit after a change the analysis does not depend on"; assert_silent
+assert_eq "$(calls)" 1 "claude called once"
+printf 'services: {db: {}}\n' >"$proj/docker-compose.yml"
+run_hook
+assert_contains "$(msg)" "running in the background" "refresh after a relevant change"
+run_hook analyse
+assert_eq "$code" 2 "generated again"
+assert_eq "$(calls)" 2 "claude called again"
+touch -d '2 days ago' "$risks"
+run_hook analyse
+assert_eq "$code" 0 "new fingerprint saved"; assert_silent
+
+setup "analysis refreshed when a relevant file appears"
+run_hook analyse
+touch -d '2 days ago' "$risks"
+run_hook analyse
+assert_eq "$code" 0 "kept"
+printf '{}\n' >"$proj/.mcp.json"
+run_hook analyse
+assert_eq "$code" 2 "untracked MCP configuration counts"
+touch -d '2 days ago' "$risks"
+mkdir -p "$proj/deploy"; printf 'ssh prod\n' >"$proj/deploy/run.sh"
+run_hook analyse
+assert_eq "$code" 2 "file in a deploy directory counts"
+assert_eq "$(calls)" 3 "three runs"
+
+setup "analysis kept for AGENT_ISOLATION_KEEP_DAYS at most"
+run_hook analyse
+touch -d '8 days ago' "$risks"
+run_hook
+assert_contains "$(msg)" "running in the background" "a week is the default limit"
+extra_env=(AGENT_ISOLATION_KEEP_DAYS=30)
+run_hook
+assert_not_contains "$(msg)" "🔄" "longer limit"
+touch -d '2 days ago' "$risks"
+extra_env=(AGENT_ISOLATION_KEEP_DAYS=0)
+run_hook
+assert_contains "$(msg)" "running in the background" "0 goes back to the age alone"
+
+setup "analysis outside a git repository follows the age alone"
+mkdir -p "$t/plain"
+extra_env=("CLAUDE_PROJECT_DIR=$t/plain")
+run_hook analyse
+assert_eq "$code" 2 "generated"
+assert_eq "$([ -e "$(fingerprint_of "$t/plain")" ] && echo saved)" "" "no fingerprint without git"
+touch -d '2 days ago' "$t/plain/.claude/agent-isolation.local.txt"
+run_hook
+assert_contains "$(msg)" "running in the background" "refreshed after a day"
 setup "host, no claude on PATH"
 path_variant="no_claude"
 run_hook
@@ -567,8 +633,8 @@ run_hook analyse
 assert_eq "$code" 0 "exit"; assert_silent
 
 setup "analyse, lock held"
-lock="$t/tmp/agent-isolation-$(printf '%s' "$proj" | cksum | cut -d' ' -f1).lock"
-mkdir "$lock"
+lock="$(lock_of "$proj")"
+mkdir -p "$lock"
 run_hook analyse
 assert_eq "$code" 0 "exit"; assert_silent
 assert_eq "$(wc -c <"$FAKE_LOG" | tr -d ' ')" 0 "claude not called"
@@ -817,17 +883,16 @@ assert_eq "$sbx_log" "run claude" "inside sbx unchanged"
 
 # run_segment json: the segment as a status line command would call it; sets out.
 run_segment() {
-    out="$(printf '%s' "$1" | env -i HOME="$t/home" TMPDIR="$t/tmp" PATH="$tools" \
+    out="$(printf '%s' "$1" | env -i HOME="$t/home" TMPDIR="$t/tmp" PATH="$tools" CLAUDE_CONFIG_DIR="$t/cfg" \
         "$bash_bin" "$plugin/statusline.sh")"
 }
-lock_of() { printf '%s' "$t/tmp/agent-isolation-$(printf '%s' "$1" | cksum | cut -d' ' -f1).lock"; }
 
 setup "segment, no analysis running"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\",\"current_dir\":\"$proj\"}}"
 assert_eq "$out" "" "prints nothing"
 
 setup "segment, analysis running"
-mkdir "$(lock_of "$proj")"
+mkdir -p "$(lock_of "$proj")"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\",\"current_dir\":\"$proj/sub\"}}"
 assert_contains "$out" "Analysing isolation risks" "label"
 assert_eq "$(printf '%s' "$out" | grep -cE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]')" 1 "spinner frame"
@@ -837,7 +902,7 @@ run_segment "{\"workspace\":{\"project_dir\":\"$proj/other\"}}"
 assert_eq "$out" "" "other project: nothing"
 
 setup "segment, stale lock"
-mkdir "$(lock_of "$proj")"; touch -d '20 minutes ago' "$(lock_of "$proj")"
+mkdir -p "$(lock_of "$proj")"; touch -d '20 minutes ago' "$(lock_of "$proj")"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\"}}"
 assert_eq "$out" "" "stale lock ignored"
 
