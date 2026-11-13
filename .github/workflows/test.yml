@@ -4,14 +4,19 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version check compares with origin/main
 
       - name: Syntax
-        run: bash -n plugins/agent-isolation/hooks/isolation-check.sh plugins/agent-isolation/launcher.sh plugins/agent-isolation/statusline.sh plugins/agent-isolation/skills/retro/digest.sh tests/run.sh
+        run: bash -n plugins/agent-isolation/hooks/isolation-check.sh plugins/agent-isolation/launcher.sh plugins/agent-isolation/statusline.sh plugins/agent-isolation/install-ddev.sh plugins/agent-isolation/skills/retro/digest.sh tests/run.sh tests/check-version.sh
 
       - name: Validate plugin and marketplace
         run: |
@@ -21,3 +26,33 @@ jobs:
 
       - name: Hook and launcher tests
         run: bash tests/run.sh
+
+      - name: Version bumped when the plugin changed
+        run: bash tests/check-version.sh origin/main
+
+      # Informative for now: the findings show in the log without failing the job. Fix or silence
+      # them, then drop continue-on-error. launcher.sh has no shebang (bash and zsh source it).
+      - name: ShellCheck
+        continue-on-error: true
+        run: shellcheck -s bash -S warning plugins/agent-isolation/hooks/isolation-check.sh plugins/agent-isolation/launcher.sh plugins/agent-isolation/statusline.sh plugins/agent-isolation/install-ddev.sh plugins/agent-isolation/skills/retro/digest.sh tests/run.sh tests/check-version.sh
+
+  # Not required yet. The hook has branches only macOS takes (bash 3.2, BSD find, sed and grep,
+  # gtimeout) and Linux never runs them. The test suite itself needs GNU touch and timeout, so
+  # coreutils comes first on PATH: the hook runs with those too, which leaves part of the BSD
+  # userland untested. Make the job required once it is green.
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: GNU coreutils for the test suite
+        run: |
+          brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Syntax with the system bash
+        run: /bin/bash -n plugins/agent-isolation/hooks/isolation-check.sh plugins/agent-isolation/launcher.sh plugins/agent-isolation/statusline.sh plugins/agent-isolation/install-ddev.sh plugins/agent-isolation/skills/retro/digest.sh tests/run.sh
+
+      - name: Hook and launcher tests
+        run: /bin/bash tests/run.sh
