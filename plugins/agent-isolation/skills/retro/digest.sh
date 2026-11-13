@@ -43,7 +43,10 @@ summarise='
 def clip($n): if length > $n then .[0:$n] + "…" else . end;
 def oneline: gsub("[\\r\\n\\t]+"; " ") | gsub("  +"; " ") | ltrimstr(" ");
 def redact: gsub("(ghp_|gho_|ghs_|github_pat_|glpat-|xox[abp]-|sk-ant-|sk-|AKIA)[A-Za-z0-9_-]{8,}"; "[REDACTED]")
-    | gsub("[A-Za-z0-9+=_-]{40,}"; "[REDACTED]");
+    | gsub("[A-Za-z0-9+=_-]{40,}"; "[REDACTED]")
+    # Passwords in URLs (scheme://user:password@host) and in assignments (PASSWORD=..., token: ...).
+    | gsub("://(?<u>[^/:@\\s]+):[^@/\\s]+@"; "://\(.u):[REDACTED]@")
+    | gsub("(?<k>(?i:password|passwd|secret|token|api[_-]?key))(?<s>[\"\\x27]?\\s*[=:]\\s*[\"\\x27]?)(?!\\[REDACTED\\])[^\\s\"\\x27&,;]{4,}"; "\(.k)\(.s)[REDACTED]");
 def texts: .message.content
     | if type == "string" then [.] elif type == "array" then [.[] | select(.type == "text") | .text] else [] end;
 def result_text: .content

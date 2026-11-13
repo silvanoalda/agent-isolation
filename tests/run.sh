@@ -447,6 +447,12 @@ run_hook
 assert_eq "$(sources "$t/home/.bashrc")" 1 "not duplicated"
 assert_not_contains "$(msg)" "~/.bashrc" "nothing to say"
 
+setup "launcher line commented out by the user"
+mkdir -p "$t/home"; echo '# if [ -f ~/.claude/agent-isolation/launcher.sh ]; then . ~/.claude/agent-isolation/launcher.sh; fi' >"$t/home/.bashrc"
+run_hook
+assert_eq "$(sources "$t/home/.bashrc")" 1 "not added back: a commented line is a per-file opt-out"
+assert_not_contains "$(msg)" "Launcher added" "nothing announced"
+
 setup "launcher not added without sbx or when off"
 mkdir -p "$t/home"; : >"$t/home/.bashrc"
 path_variant="no_sbx"
@@ -1002,6 +1008,7 @@ write_transcripts() {
         echo '{"type":"assistant","timestamp":"2026-01-01T10:05:00.000Z","message":{"model":"model-a","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"phpx test"}},{"type":"tool_use","id":"k1","name":"Skill","input":{"skill":"my-skill"}},{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/home/u/.ssh/id_rsa"}},{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore"}}]}}'
         echo '{"type":"user","toolUseResult":{},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":"Exit code 127\nphpx: command not found"}]}}'
         echo '{"type":"user","timestamp":"2026-01-01T10:06:00.000Z","message":{"role":"user","content":[{"type":"text","text":"use token ghp_abcdefghijklmnopqrstuvwxyz123456 please"}]}}'
+        echo '{"type":"user","timestamp":"2026-01-01T10:06:30.000Z","message":{"role":"user","content":[{"type":"text","text":"connect to postgres://admin:hunter2secret@db.example.com/app with DB_PASSWORD=hunter2secret and api_key: \"abcd1234\", max_tokens=4096"}]}}'
         echo '{"type":"system","subtype":"compact_boundary"}'
         echo '{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"SessionStart:startup","stderr":"[bash \"/x/isolation-check.sh\" analyse]: OWN_WAKE_MARKER"}}'
         echo '{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"PostToolUse:Edit","stderr":"pint: not found"}}'
@@ -1064,6 +1071,11 @@ write_transcripts
 run_digest
 assert_not_contains "$out" "ghp_abcdefghijklmnopqrstuvwxyz123456" "token removed"
 assert_contains "$out" "use token [REDACTED] please" "token replaced"
+assert_not_contains "$out" "hunter2secret" "passwords removed"
+assert_contains "$out" "postgres://admin:[REDACTED]@db.example.com/app" "password in a URL, the rest kept"
+assert_contains "$out" "DB_PASSWORD=[REDACTED]" "password assignment"
+assert_not_contains "$out" "abcd1234" "quoted key removed"
+assert_contains "$out" "max_tokens=4096" "ordinary settings kept"
 
 setup "retro digest, current session left out"
 write_transcripts

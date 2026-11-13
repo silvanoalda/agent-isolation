@@ -82,19 +82,21 @@ sbx() {
 
 claude() {
     _agent_isolation_reload && { claude "$@"; return $?; }
+    # Local, so nothing is left behind in the interactive shell that sourced this file.
+    local repo_root reply
     if [ $# -eq 0 ] && [ -z "${SANDBOX_NAME:-}" ] && [ "${AGENT_ISOLATION_LAUNCHER:-}" != "off" ] \
         && [ -t 0 ] && command -v sbx >/dev/null 2>&1; then
-        _claude_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"
-        if [ -n "$_claude_repo_root" ]; then
+        repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"
+        if [ -n "$repo_root" ]; then
             printf '\n⚠️  Claude Code is about to run on your host, without any isolation.\n'
-            printf '   Start it with "sbx run claude" in %s? [Y/n] ' "$(basename "$_claude_repo_root")"
-            read -r _claude_reply
-            case "$_claude_reply" in
+            printf '   Start it with "sbx run claude" in %s? [Y/n] ' "$(basename "$repo_root")"
+            read -r reply
+            case "$reply" in
                 [nN]*)
                     printf '   Starting Claude Code on the host.\n\n'
                     ;;
                 *)
-                    (cd "$_claude_repo_root" && sbx run claude)
+                    (cd "$repo_root" && sbx run claude)
                     return $?
                     ;;
             esac
