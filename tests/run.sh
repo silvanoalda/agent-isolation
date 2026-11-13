@@ -375,6 +375,21 @@ run_hook
 assert_json
 assert_contains "$(msg)" 'Generated "quoted" \ back slash' "escaped text preserved"
 
+setup "json escaping, launcher path"
+mkdir -p "$t/home"
+extra_env=(SHELL=/usr/bin/fish "CLAUDE_CONFIG_DIR=$t/c\"f\\g")
+run_hook
+assert_json
+assert_contains "$(msg)" "source \"$t/c\"f\\g/agent-isolation/launcher.sh\"" "path shown as it is"
+
+setup "json escaping, DDEV install log path in sbx"
+mkdir -p "$proj/.ddev" "$t/t\"m\\p"
+extra_env=(SANDBOX_NAME=test "TMPDIR=$t/t\"m\\p")
+run_hook
+assert_eq "$code" 0 "exit"; assert_json
+assert_contains "$(msg)" "automatic installation failed (log: $t/t\"m\\p/ddev-install." "log path shown as it is"
+assert_not_contains "$(ctx)" "Daily task" "no analysis refresh inside sbx"
+
 setup "git exclude"
 run_hook; run_hook
 assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 1 "one line after two runs"

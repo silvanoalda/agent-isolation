@@ -14,6 +14,10 @@ emit() {
     printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$1" "$2"
 }
 
+# emit takes text that is already JSON-escaped (it holds \n sequences), so every value that does
+# not come from this script (paths, tool output) goes through here first.
+json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
 project_dir="${CLAUDE_PROJECT_DIR:-$PWD}"
 config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
@@ -384,7 +388,7 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
         msg+="    this plugin in the sandbox. To opt out, set AGENT_ISOLATION_LAUNCHER=off.\n"
     elif [ -n "$rc_hint" ]; then
         msg+="\n💡  Get asked next time, and the plugin installed in each sbx sandbox:\n    add this line to ~/.bashrc or ~/.zshrc\n\n"
-        msg+="        source \\\"$launcher\\\"\n"
+        msg+="        source \\\"$(json_escape "$launcher")\\\"\n"
     fi
     msg+="$rule\n"
     tracked_context=""
@@ -396,22 +400,20 @@ fi
 
 # Inside sbx: install DDEV only for projects that use it.
 if [ ! -d "$project_dir/.ddev" ] || command -v ddev >/dev/null 2>&1; then
-    sbx_msg=""
-    [ -n "$refresh_context" ] && sbx_msg="🔄 Daily refresh of the agent isolation risk analysis ($risks_rel).\n"
-    sbx_msg+="$update_line$retro_line"
-    sbx_context="$refresh_context$update_context"
-    [ -n "$sbx_msg" ] && emit "$sbx_msg" "${sbx_context# }"
+    sbx_msg="$update_line$retro_line"
+    [ -n "$sbx_msg" ] && emit "$sbx_msg" "${update_context# }"
     exit 0
 fi
 
 log="$(mktemp -t ddev-install.XXXXXX.log)"
+log_json="$(json_escape "$log")"
 
 # Fallback when the launcher did not install DDEV before the session (kit, or sbx run without it).
 if bash "${CLAUDE_PLUGIN_ROOT:-}/install-ddev.sh" >"$log" 2>&1 </dev/null; then
-    emit "DDEV was missing in sbx and has been installed ($(tail -1 "$log" | sed 's/^installed //')). Run: ddev start, then /mcp to reconnect MCP servers that run through ddev.${update_line:+\n$update_line}${retro_line:+\n$retro_line}" \
-        "DDEV was just installed in sbx. MCP servers that run through ddev may have failed to connect at startup; suggest ddev start and /mcp to reconnect.$refresh_context$update_context"
+    emit "DDEV was missing in sbx and has been installed ($(json_escape "$(tail -1 "$log" | sed 's/^installed //')")). Run: ddev start, then /mcp to reconnect MCP servers that run through ddev.${update_line:+\n$update_line}${retro_line:+\n$retro_line}" \
+        "DDEV was just installed in sbx. MCP servers that run through ddev may have failed to connect at startup; suggest ddev start and /mcp to reconnect.$update_context"
 else
-    emit "DDEV is not installed in sbx and automatic installation failed (log: $log). Install it manually from https://github.com/ddev/ddev/releases into /usr/local/bin.${update_line:+\n$update_line}${retro_line:+\n$retro_line}" \
-        "DDEV is missing in sbx and automatic installation failed (log: $log). Commands that run through ddev will not work until DDEV is installed.$refresh_context$update_context"
+    emit "DDEV is not installed in sbx and automatic installation failed (log: $log_json). Install it manually from https://github.com/ddev/ddev/releases into /usr/local/bin.${update_line:+\n$update_line}${retro_line:+\n$retro_line}" \
+        "DDEV is missing in sbx and automatic installation failed (log: $log_json). Commands that run through ddev will not work until DDEV is installed.$update_context"
 fi
 exit 0
