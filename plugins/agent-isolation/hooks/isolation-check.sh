@@ -111,27 +111,62 @@ in_other_container() {
 
 # Generate the analysis with a headless, read-only Claude.
 # AGENT_ISOLATION_DISABLE stops the nested session from running this hook again.
-generate_risks() {
-    command -v claude >/dev/null 2>&1 || return 1
-    local timeout_cmd="" out
-    if command -v timeout >/dev/null 2>&1; then timeout_cmd=timeout
-    elif command -v gtimeout >/dev/null 2>&1; then timeout_cmd=gtimeout; fi
-    [ -n "$timeout_cmd" ] && timeout_cmd="$timeout_cmd ${AGENT_ISOLATION_ANALYSIS_TIMEOUT:-150}"
-    out="$(mktemp)" || return 1
-    (cd "$project_dir" && AGENT_ISOLATION_DISABLE=1 $timeout_cmd claude -p \
+# Secret files the analysis must never open, wherever they are. Templates such as .env.example
+# stay readable, since the analysis infers the secrets in use from their names.
+analysis_deny=(
+    'Read(**/.env)' 'Read(**/.env.local)' 'Read(**/.env.*.local)' 'Read(**/.env.production)'
+    'Read(**/.env.prod)' 'Read(**/.env.staging)' 'Read(**/.env.development)' 'Read(**/.env.dev)'
+    'Read(**/.env.test)' 'Read(**/.env.testing)'
+    'Read(**/*.pem)' 'Read(**/*.key)' 'Read(**/*.p12)' 'Read(**/*.pfx)' 'Read(**/*.jks)'
+    'Read(**/*.keystore)' 'Read(**/id_rsa)' 'Read(**/id_ed25519)' 'Read(**/id_ecdsa)'
+    'Read(**/id_dsa)' 'Read(**/.ssh/**)' 'Read(**/.aws/**)' 'Read(**/.kube/config)'
+    'Read(**/.docker/config.json)' 'Read(**/.netrc)' 'Read(**/.npmrc)' 'Read(**/.pypirc)'
+    'Read(**/.git-credentials)' 'Read(**/auth.json)' 'Read(**/credentials.json)'
+    'Read(**/*.tfstate)' 'Read(**/*.tfvars)'
+)
+
+# One headless run: $1 = file receiving the output, the rest are extra claude flags.
+run_analysis() {
+    local out="$1"; shift
+    (cd "$project_dir" && AGENT_ISOLATION_DISABLE=1 $analysis_timeout claude -p \
         "Write $analysis_task Print only the analysis, nothing before or after it." \
         --model "${AGENT_ISOLATION_MODEL:-sonnet}" \
         --tools Read,Glob,Grep \
-        --disallowedTools 'Read(**/.env)' 'Read(**/.env.local)' 'Read(**/.env.production)' \
-        'Read(**/*.pem)' 'Read(**/*.key)' \
-        --strict-mcp-config --disable-slash-commands --no-session-persistence \
+        --disallowedTools "${analysis_deny[@]}" \
+        --strict-mcp-config --disable-slash-commands --no-session-persistence "$@" \
         </dev/null >"$out" 2>/dev/null)
-    # Drop blank lines and stray code fences around the text, then check it looks like the analysis.
-    sed -e '/^```/d' "$out" | tr -d '\r' | sed -e '/./,$!d' | head -n 30 >"$out.clean"
-    if head -n 1 "$out.clean" | grep -q '^Generated '; then
-        mkdir -p "$(dirname "$risks_file")" && mv "$out.clean" "$risks_file" && rm -f "$out" && return 0
+}
+
+# Drops blank lines and stray code fences around the text: $1 = raw output, $2 = cleaned copy.
+clean_analysis() { sed -e '/^```/d' "$1" | tr -d '\r' | sed -e '/./,$!d' | head -n 30 >"$2"; }
+
+# The saved text must pass the same test as risks_fresh, or every start would regenerate it.
+valid_analysis() { head -n 1 "$1" | grep -q '^Generated ' && grep -q '^Risks by severity:' "$1"; }
+
+generate_risks() {
+    command -v claude >/dev/null 2>&1 || return 1
+    local tmp out status confine=""
+    analysis_timeout=""
+    if command -v timeout >/dev/null 2>&1; then analysis_timeout=timeout
+    elif command -v gtimeout >/dev/null 2>&1; then analysis_timeout=gtimeout; fi
+    [ -n "$analysis_timeout" ] && analysis_timeout="$analysis_timeout ${AGENT_ISOLATION_ANALYSIS_TIMEOUT:-150}"
+    tmp="$(mktemp -d)" || return 1
+    out="$tmp/out"
+    # Restricted mode confines the file tools to the project and ignores user and project settings,
+    # so allow rules, bypassPermissions or other plugins' hooks cannot widen what this run reads.
+    # Older Claude Code versions lack the flag, and settings-based logins (apiKeyHelper, a provider
+    # set in settings.json) fail with it: both fall back to the plain run. A timeout is not retried.
+    claude --help 2>/dev/null </dev/null | grep -q -- '--restricted' && confine="--restricted"
+    run_analysis "$out" $confine; status=$?
+    clean_analysis "$out" "$tmp/clean"
+    if [ -n "$confine" ] && [ "$status" -ne 124 ] && ! valid_analysis "$tmp/clean"; then
+        run_analysis "$out"
+        clean_analysis "$out" "$tmp/clean"
     fi
-    rm -f "$out" "$out.clean"
+    if valid_analysis "$tmp/clean"; then
+        mkdir -p "$(dirname "$risks_file")" && mv "$tmp/clean" "$risks_file" && rm -rf "$tmp" && return 0
+    fi
+    rm -rf "$tmp"
     return 1
 }
 

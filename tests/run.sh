@@ -30,13 +30,22 @@ fakes="$work/fakes"
 mkdir -p "$fakes"
 cat >"$fakes/claude" <<'EOF'
 #!/usr/bin/env bash
+# The hook reads the help to learn whether this version has restricted mode.
+if [ "$*" = "--help" ]; then
+    [ "${FAKE_RESTRICTED:-1}" = 1 ] && echo "  --restricted    Restricted mode"
+    exit 0
+fi
 printf '%s|%s\n' "${AGENT_ISOLATION_DISABLE:-}" "$*" >>"$FAKE_LOG"
+analysis() {
+    printf '\n```\nGenerated 2026-01-01 by fake-model\n\nRisks by severity:\n🔴 HIGH  fake risk\n'
+    printf 'What to do:\n1. Type /exit\n```\n'
+}
 case "${FAKE_CLAUDE:-ok}" in
-    ok)
-        printf '\n```\nGenerated 2026-01-01 by fake-model\n\nRisks by severity:\n🔴 HIGH  fake risk\n'
-        printf 'What to do:\n1. Type /exit\n```\n'
-        ;;
-    long) printf 'Generated 2026-01-01 by fake-model\n'; for i in $(seq 1 50); do echo "line $i"; done ;;
+    ok) analysis ;;
+    # A login that only works with the user's settings fails in restricted mode.
+    restricted_fail) case "$*" in *--restricted*) exit 1 ;; *) analysis ;; esac ;;
+    long) printf 'Generated 2026-01-01 by fake-model\nRisks by severity:\n'; for i in $(seq 1 50); do echo "line $i"; done ;;
+    noformat) printf 'Generated 2026-01-01 by fake-model\n• a risk, but not in the expected format\n' ;;
     garbage) echo "Sorry, I cannot help with that." ;;
     fail) exit 1 ;;
     slow) sleep 5; echo "Generated too late" ;;
@@ -403,7 +412,36 @@ log="$(cat "$FAKE_LOG")"
 assert_contains "$log" "1|" "nested claude gets AGENT_ISOLATION_DISABLE=1"
 assert_contains "$log" "--tools Read,Glob,Grep" "read only tools"
 assert_contains "$log" "--disallowedTools Read(**/.env)" "env files denied"
+assert_contains "$log" "Read(**/.env.staging)" "other env files denied"
+assert_contains "$log" "Read(**/id_ed25519)" "keys without an extension denied"
+assert_contains "$log" "Read(**/.npmrc)" "package registry tokens denied"
+assert_not_contains "$log" "Read(**/.env.example)" "templates stay readable"
 assert_contains "$log" "--model sonnet" "default model"
+assert_contains "$log" "--restricted" "file tools confined to the project"
+assert_eq "$(wc -l <"$FAKE_LOG" | tr -d ' ')" 1 "one run"
+
+setup "analyse, claude without restricted mode"
+extra_env=(FAKE_RESTRICTED=0)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_not_contains "$(cat "$FAKE_LOG")" "--restricted" "flag left out"
+assert_contains "$(cat "$risks")" "fake risk" "analysis written"
+
+setup "analyse, restricted run fails"
+extra_env=(FAKE_CLAUDE=restricted_fail)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_eq "$(wc -l <"$FAKE_LOG" | tr -d ' ')" 2 "second run"
+assert_not_contains "$(tail -n 1 "$FAKE_LOG")" "--restricted" "retried without the flag"
+assert_contains "$(cat "$risks")" "fake risk" "analysis written"
+assert_contains "$err" "Show it to the developer" "shown as usual"
+
+setup "analyse, output without the severity section"
+extra_env=(FAKE_CLAUDE=noformat)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_contains "$err" "failed" "rejected, or every start would regenerate it"
+assert_eq "$([ -e "$risks" ] && echo exists)" "" "no file written"
 
 setup "analyse, custom model"
 extra_env=(AGENT_ISOLATION_MODEL=haiku)
