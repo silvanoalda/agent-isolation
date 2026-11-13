@@ -1,6 +1,6 @@
 {
   "name": "agent-isolation",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "What your coding agent can reach on your host, and how isolating it protects you, plus a retrospective of your sessions with ranked fixes. For Claude Code.",
   "author": {
     "name": "Silvano Aldà"
