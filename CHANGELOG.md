@@ -1,8 +1,12 @@
 # Changelog
 
-Versions are the `version` of `plugins/agent-isolation/.claude-plugin/plugin.json`. Users receive a change only when it goes up.
+Versions are the `version` of `plugins/agent-isolation/.claude-plugin/plugin.json`. Users receive a change only when it goes up. The `retro` plugin has its own version, noted where it changes.
 
 ## 0.10.0
+
+Removed:
+
+- The session retrospective moved out of this plugin, which now only deals with isolation. It is the separate `retro` plugin of the same marketplace (0.1.0): install it with `claude plugin install retro@agent-isolation` and type `/retro:retro` instead of `/agent-isolation:retro`. The `📊` reminder at session start is gone, with its settings `AGENT_ISOLATION_RETRO_DAYS` and `AGENT_ISOLATION_RETRO_REMINDER`.
 
 Changed:
 
@@ -17,7 +21,7 @@ Fixed:
 - An analysis without the `Risks by severity:` section was saved and then regenerated at every start.
 - A quote or backslash in the configuration or temporary directory path made the hook print invalid JSON.
 - The launcher left two variables behind in the interactive shell.
-- The retrospective digest now redacts passwords in URLs and in assignments such as `PASSWORD=...`.
+- The retrospective digest (now in the `retro` plugin) redacts passwords in URLs and in assignments such as `PASSWORD=...`.
 
 ## 0.9.0
 

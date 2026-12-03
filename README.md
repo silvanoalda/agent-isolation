@@ -2,7 +2,7 @@
 
 What your coding agent can reach on your host, and how isolating it protects you. For Claude Code.
 
-A Claude Code plugin (and single-plugin marketplace) that reminds you, for every project you open, to run Claude Code isolated from your host.
+A Claude Code plugin that reminds you, for every project you open, to run Claude Code isolated from your host.
 
 At session start it:
 
@@ -29,7 +29,7 @@ Or `/plugin marketplace add …` and `/plugin install …` from inside Claude Co
 
 ### Inside sbx
 
-Each sbx sandbox has its own Claude Code configuration, so the plugin installed on the host is not there. It must be installed in the sandbox for the DDEV install, the update check and the session retrospective to work there.
+Each sbx sandbox has its own Claude Code configuration, so the plugin installed on the host is not there. It must be installed in the sandbox for the DDEV install and the update check to work there.
 
 The [launcher](#launcher) does it for you: `sbx run claude` installs the plugin in the project's sandbox the first time (new or existing sandbox), then starts the session. Nothing else to do.
 
@@ -110,9 +110,17 @@ seg="$(printf '%s' "$input" | ~/.claude/agent-isolation/statusline.sh 2>/dev/nul
 
 Then add `"refreshInterval": 1` to `statusLine` in `~/.claude/settings.json`, so the status line is redrawn every second while the session is idle. Plugins cannot set the status line themselves, which is why this step is manual.
 
-## Session retrospective
+## Session retrospective (separate plugin)
 
-Type `/agent-isolation:retro` (optionally followed by a number of days, 30 by default) to review this project's past Claude Code sessions. A script reads the transcripts of this project in `~/.claude/projects` (including Claude Code worktrees and subagents) and builds a compact digest: real prompts, tool use, errors, skills, subagents and sensitive paths, with tokens redacted. Claude never reads the raw transcripts. From that digest Claude looks for:
+The retrospective is not part of the isolation plugin. It is a second plugin of this marketplace, `retro`, to install only if you want it:
+
+```bash
+claude plugin install retro@agent-isolation
+```
+
+Until 0.9.0 it was the `/agent-isolation:retro` skill of the isolation plugin. The launcher and the kit do not install it in sbx sandboxes: run the same command there to use it inside one.
+
+Type `/retro:retro` (optionally followed by a number of days, 30 by default) to review this project's past Claude Code sessions. A script reads the transcripts of this project in `~/.claude/projects` (including Claude Code worktrees and subagents) and builds a compact digest: real prompts, tool use, errors, skills, subagents and sensitive paths, with tokens redacted. Claude never reads the raw transcripts. From that digest Claude looks for:
 
 - prompts you repeat across sessions, which could become a skill or command,
 - skills never used, overlapping, or not firing when they should,
@@ -125,7 +133,7 @@ Findings are ranked by frequency, impact and ease of the fix, and saved in `.cla
 
 Only the sessions of the environment it runs in are analysed: on the host it sees host sessions, inside sbx it sees the sandbox's own sessions. Permission prompts are left to the built in `fewer-permission-prompts` skill.
 
-At session start a `📊` line reminds you when the last retrospective is older than 14 days and at least 5 sessions happened since. It needs `jq`.
+It needs `jq`. Nothing reminds you to run it: no hook comes with this plugin.
 
 ## Settings (environment variables)
 
@@ -138,8 +146,6 @@ At session start a `📊` line reminds you when the last retrospective is older 
 | `AGENT_ISOLATION_ANALYSIS_TIMEOUT` | `150` | Seconds before the background analysis gives up and falls back to the session |
 | `AGENT_ISOLATION_LAUNCHER` | unset | `off` disables the launcher (prompt and plugin install in sbx) |
 | `AGENT_ISOLATION_UPDATE_CHECK` | unset | `off` disables the daily check for a newer plugin version |
-| `AGENT_ISOLATION_RETRO_DAYS` | `14` | Age of the last retrospective after which the `📊` reminder appears |
-| `AGENT_ISOLATION_RETRO_REMINDER` | unset | `off` disables the retrospective reminder |
 | `DDEV_INSTALL_DIR` | `/usr/local/bin` | Where DDEV is installed inside sbx |
 
 ## Troubleshooting

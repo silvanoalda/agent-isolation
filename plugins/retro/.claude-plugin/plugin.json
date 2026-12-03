@@ -1,0 +1,9 @@
+{
+  "name": "retro",
+  "version": "0.1.0",
+  "description": "Retrospective of this project's past Claude Code sessions, with ranked fixes: recurring prompts, unused skills, stale rules, recurring errors and security anomalies.",
+  "author": {
+    "name": "Silvano Aldà"
+  },
+  "keywords": ["retrospective", "sessions", "transcripts", "skills"]
+}

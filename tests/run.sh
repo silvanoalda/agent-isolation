@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test suite for the agent-isolation hook and launcher. Plain bash and jq, no network or login:
+# Test suite for the agent-isolation hook and launcher, and the retro plugin's digest. Plain bash and jq, no network or login:
 # `claude` and `sbx` are replaced by fakes, and PATH only holds the tools the scripts need.
 # Run from anywhere: bash tests/run.sh
 
@@ -554,9 +554,6 @@ assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 0 "
 setup "git exclude, parallel runs"
 for i in 1 2 3; do run_hook & run_hook analyse & wait; done
 assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 1 "one line after parallel runs"
-setup "git exclude, retro report"
-run_hook; run_hook
-assert_eq "$(grep -c 'retro.local.md' "$proj/.git/info/exclude")" 1 "one line after two runs"
 
 # --- analyse run ------------------------------------------------------------------------------
 
@@ -979,9 +976,9 @@ run_hook
 assert_eq "$(cmp -s "$plugin/launcher.sh" "$t/cfg/agent-isolation/launcher.sh" && echo same)" same "older copy upgraded"
 assert_eq "$(cat "$t/cfg/agent-isolation/copies-version")" "$installed" "copies version updated"
 
-# --- session retrospective --------------------------------------------------------------------
+# --- session retrospective (plugins/retro) --------------------------------------------------------------------
 
-digest="$plugin/skills/retro/digest.sh"
+digest="$root/plugins/retro/skills/retro/digest.sh"
 slug_of() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 # run_digest [args]: sets out, err, code.
@@ -1103,59 +1100,18 @@ env -i HOME="$t/home" PATH="$t/nojq" "$bash_bin" "$digest" "$proj" >"$t/out" 2>"
 assert_eq "$?" 1 "exit"
 assert_contains "$(cat "$t/err")" "jq is required" "message"
 
-# Reminder in the hook banner.
-fake_sessions() {
-    mkdir -p "$t/cfg/projects/$(slug_of "$proj")"
-    for i in $(seq 1 "$1"); do : >"$t/cfg/projects/$(slug_of "$proj")/x$i.jsonl"; done
-    touch -d '10 minutes ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl  # the session starting now is not counted
-}
+setup "retro digest, report kept out of git"
+write_transcripts
+run_digest; run_digest
+assert_eq "$(grep -c 'retro.local.md' "$proj/.git/info/exclude")" 1 "one line after two runs"
 
-setup "retro reminder, never run"
-fake_sessions 5
+setup "hook, no retrospective reminder"
+mkdir -p "$t/cfg/projects/$(slug_of "$proj")"
+for i in 1 2 3 4 5 6; do : >"$t/cfg/projects/$(slug_of "$proj")/x$i.jsonl"; done
+touch -d '10 minutes ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl
 run_hook
 assert_json
-assert_contains "$(msg)" "📊  Session retrospective never run here, 5 sessions so far: /agent-isolation:retro" "line"
-assert_not_contains "$(ctx)" "retro" "not in Claude's context"
-
-setup "retro reminder, too few sessions"
-fake_sessions 4
-run_hook
-assert_not_contains "$(msg)" "📊" "no line"
-
-setup "retro reminder, recent report"
-fake_sessions 6
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-run_hook
-assert_not_contains "$(msg)" "📊" "no line"
-
-setup "retro reminder, old report"
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-touch -d '20 days ago' "$proj/.claude/retro.local.md"
-fake_sessions 2
-touch -d '30 days ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl
-fake_sessions 5
-run_hook
-assert_contains "$(msg)" "last run 20 days ago, 5 sessions since" "line"
-
-setup "retro reminder, custom age and opt out"
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-touch -d '3 days ago' "$proj/.claude/retro.local.md"
-fake_sessions 5
-extra_env=(AGENT_ISOLATION_RETRO_DAYS=2)
-run_hook
-assert_contains "$(msg)" "last run 3 days ago" "custom age"
-extra_env=(AGENT_ISOLATION_RETRO_DAYS=2 AGENT_ISOLATION_RETRO_REMINDER=off)
-run_hook
-assert_not_contains "$(msg)" "📊" "opt out"
-
-setup "retro reminder, sbx"
-write_risks "Generated today
-Risks by severity:"
-fake_sessions 5
-extra_env=(SANDBOX_NAME=test)
-run_hook
-assert_json
-assert_contains "$(msg)" "📊  Session retrospective" "line in sbx"
+assert_not_contains "$(msg)" "retrospective" "moved to the retro plugin"
 
 # --- summary ----------------------------------------------------------------------------------
 

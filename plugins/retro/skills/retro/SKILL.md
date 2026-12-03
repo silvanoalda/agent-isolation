@@ -61,7 +61,7 @@ Report only what the digest supports. Do not invent counts. Skip a category with
 Score each finding: frequency (3 for 6+ sessions, 2 for 3 to 5, 1 for 2 or fewer) × impact (1 to
 3) × ease of the fix (1 to 3). Sort by score, ties by ease then impact.
 
-Write `.claude/retro.local.md` (overwrite it; the plugin keeps it out of git) with: a first line
+Write `.claude/retro.local.md` (overwrite it; the digest script keeps it out of git) with: a first line
 `Generated YYYY-MM-DD by <your model id>, last <days> days, <n> sessions`, a table of the top
 findings (rank, finding, evidence, fix, score), then one short section per finding with the
 exact change proposed (file, text to add or replace). Write it in English.
