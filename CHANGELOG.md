@@ -2,6 +2,12 @@
 
 Versions are the `version` of `plugins/agent-isolation/.claude-plugin/plugin.json`. Users receive a change only when it goes up. The `retro` plugin has its own version, noted where it changes.
 
+## 0.10.1
+
+Changed:
+
+- The analysis chooses the isolation to recommend from the situation alone: the risks in the project, and what an agent can reach on the host (SSH keys, stored logins, a writable Docker socket). The hook only tests whether those files exist and passes that on as text; their content is never read. The prompt no longer lists the options or ranks them, and an existing `.devcontainer` no longer counts. Analyses already written keep their recommendation until they are refreshed: delete `.claude/agent-isolation.local.txt` to get a new one at once.
+
 ## 0.10.0
 
 Removed:

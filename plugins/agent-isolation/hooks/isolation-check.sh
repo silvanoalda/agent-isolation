@@ -92,7 +92,34 @@ json_escape_file() {
         | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk '{printf "%s\\n", $0}'
 }
 
-analysis_task="the agent isolation risk analysis shown to developers who start Claude Code directly on the host instead of in an isolated environment. Inspect the current project for concrete risks of running an AI agent on the host without isolation: secret names in .env.example, .env.* templates and config files (never open .env, ~/.ssh, cloud credentials or other secret files, only infer from names and templates), deploy targets and production access (CI configs, deploy scripts, Envoy, Ansible, Terraform, Kubernetes, Makefile), Docker, Compose and DDEV usage (a Docker socket is root-equivalent on the host), MCP servers (.mcp.json), package manager install scripts, external services reached (databases, LDAP, SMTP, APIs). Then compare for this project sbx, Claude Code on the web (cloud sandbox at claude.ai/code, nothing runs on the host, needs the repo on GitHub, no local services such as DDEV), Dev Containers (local, or GitHub Codespaces when a .devcontainer exists) and bubblewrap (Claude Code /sandbox), and pick one. Format: plain terminal text, no Markdown, at most 90 columns and 18 lines. First line: Generated YYYY-MM-DD by <your model id>. Then a section titled Risks by severity: with at most 5 risks sorted from most to least severe, each line starting with 🔴 HIGH, 🟠 MEDIUM or 🟡 LOW padded to the same width, at most two lines per risk, continuation lines aligned with the text. HIGH means secrets or credentials can leak or production and other systems are reachable, MEDIUM means damage stays on this machine or needs an extra step, LOW means unlikely or minor. Then a section titled What to do: with numbered steps a developer can follow without further reading: 1. Type /exit. 2. Recommended: the chosen option, why it fits the risks found here, and how to start it. 3. one-time setup, only if that option needs some. Put the start command alone on its own line, indented by 8 spaces and preceded by ▶ and two spaces, nothing else on that line. Start commands, use them as written: sbx run claude from the project directory; open claude.ai/code and select this repository; reopen the project in a Dev Container or Codespace; /sandbox in the session. End with one line starting Alternatives: naming the other options and when to prefer them."
+sysroot="${AGENT_ISOLATION_SYSROOT:-}"
+os="$(uname -s 2>/dev/null)"
+
+# What an agent on this host can reach besides the project: SSH keys, stored logins, the Docker
+# socket. Only whether each file exists is tested: nothing is ever opened, here or by the
+# analysis, which gets these facts as text because it cannot look outside the project.
+ssh_keys="$(find "$HOME/.ssh" -maxdepth 1 -type f -name 'id_*' ! -name '*.pub' 2>/dev/null | wc -l | tr -d ' ')"
+docker_sock=""; [ -w "$sysroot/var/run/docker.sock" ] && docker_sock=1
+logins=""
+[ -s "$HOME/.config/gh/hosts.yml" ] && logins+=", GitHub CLI"
+[ -s "$HOME/.git-credentials" ] && logins+=", git credentials"
+[ -s "$HOME/.aws/credentials" ] && logins+=", AWS"
+[ -d "$HOME/.config/gcloud" ] && logins+=", Google Cloud"
+[ -d "$HOME/.azure" ] && logins+=", Azure"
+[ -s "$HOME/.kube/config" ] && logins+=", Kubernetes"
+[ -s "$HOME/.docker/config.json" ] && logins+=", Docker registries"
+[ -s "$HOME/.npmrc" ] && logins+=", npm"
+[ -s "$HOME/.netrc" ] && logins+=", .netrc"
+# One line of fixed words and a count, so it is safe both in a prompt and in the JSON context.
+host_situation="$os $(uname -m 2>/dev/null)"
+[ "${ssh_keys:-0}" -gt 0 ] && host_situation+="; $ssh_keys SSH private key(s) in ~/.ssh"
+[ -n "$docker_sock" ] && host_situation+="; a writable Docker socket"
+[ -n "$logins" ] && host_situation+="; stored logins for ${logins#, }"
+[ -f "$project_dir/.env" ] && host_situation+="; a .env file in the project"
+[ "${ssh_keys:-0}" -gt 0 ] || [ -n "$docker_sock" ] || [ -n "$logins" ] \
+    || host_situation+="; no SSH private keys, stored logins or writable Docker socket found"
+
+analysis_task="the agent isolation risk analysis shown to developers who start Claude Code directly on the host instead of in an isolated environment. Inspect the current project for concrete risks of running an AI agent on the host without isolation: secret names in .env.example, .env.* templates and config files (never open .env, ~/.ssh, cloud credentials or other secret files, only infer from names and templates), deploy targets and production access (CI configs, deploy scripts, Envoy, Ansible, Terraform, Kubernetes, Makefile), Docker, Compose and DDEV usage (a Docker socket is root-equivalent on the host), MCP servers (.mcp.json), package manager install scripts, external services reached (databases, LDAP, SMTP, APIs). Situation on this host, which the hook checked by testing only whether each file exists, opening none: $host_situation. All of it is within reach of an agent running on the host, so count it among the risks, and never open any of those files yourself. Then recommend the isolation that fits this situation best. The choice is yours, from what you know of the ways to isolate a coding agent, and it follows only from the risks: say what each risk requires (for example a project that runs containers needs its own Docker daemon instead of the host socket, and secrets within reach must stay out of the reach of the agent) and pick the option that meets those requirements. What the project already has set up (a .devcontainer, a sandbox configuration) is not a reason to pick an option. Format: plain terminal text, no Markdown, at most 90 columns and 18 lines. First line: Generated YYYY-MM-DD by <your model id>. Then a section titled Risks by severity: with at most 5 risks sorted from most to least severe, each line starting with 🔴 HIGH, 🟠 MEDIUM or 🟡 LOW padded to the same width, at most two lines per risk, continuation lines aligned with the text. HIGH means secrets or credentials can leak or production and other systems are reachable, MEDIUM means damage stays on this machine or needs an extra step, LOW means unlikely or minor. Then a section titled What to do: with numbered steps a developer can follow without further reading: 1. Type /exit. 2. Recommended: the chosen option, why it fits the risks found here, and how to start it. 3. one-time setup, only if that option needs some. Put the start command alone on its own line, indented by 8 spaces and preceded by ▶ and two spaces, nothing else on that line. Give the exact command or action that starts the option you chose. End with one line starting Alternatives: naming the other options and when to prefer them."
 
 # Update check: auto-update is off by default for third-party marketplaces, so the analyse run
 # compares once a day the installed version with the marketplace remote and caches a newer one.
@@ -325,8 +352,6 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
 
     # sbx readiness: install steps when it is missing, KVM fixes on Linux. sbx runs its own
     # microVMs, so it needs no Docker. AGENT_ISOLATION_SYSROOT only serves the tests.
-    sysroot="${AGENT_ISOLATION_SYSROOT:-}"
-    os="$(uname -s 2>/dev/null)"
     sbx_guide=""
     sbx_installable=""
     if ! command -v sbx >/dev/null 2>&1; then
@@ -377,21 +402,10 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
     # analysis to show (first start, or a tracked copy). Only whether each file exists is
     # tested: nothing is opened, and the answer is the same at every start.
     host_facts=""
-    ssh_keys="$(find "$HOME/.ssh" -maxdepth 1 -type f -name 'id_*' ! -name '*.pub' 2>/dev/null | wc -l | tr -d ' ')"
     [ "${ssh_keys:-0}" -gt 0 ] \
         && host_facts+="  • $ssh_keys SSH private key(s) in ~/.ssh: the servers and git remotes they open.\n"
-    [ -w "$sysroot/var/run/docker.sock" ] \
+    [ -n "$docker_sock" ] \
         && host_facts+="  • The Docker socket is writable: root-equivalent on this host.\n"
-    logins=""
-    [ -s "$HOME/.config/gh/hosts.yml" ] && logins+=", GitHub CLI"
-    [ -s "$HOME/.git-credentials" ] && logins+=", git credentials"
-    [ -s "$HOME/.aws/credentials" ] && logins+=", AWS"
-    [ -d "$HOME/.config/gcloud" ] && logins+=", Google Cloud"
-    [ -d "$HOME/.azure" ] && logins+=", Azure"
-    [ -s "$HOME/.kube/config" ] && logins+=", Kubernetes"
-    [ -s "$HOME/.docker/config.json" ] && logins+=", Docker registries"
-    [ -s "$HOME/.npmrc" ] && logins+=", npm"
-    [ -s "$HOME/.netrc" ] && logins+=", .netrc"
     [ -n "$logins" ] && host_facts+="  • Stored logins: ${logins#, }.\n"
     [ -f "$project_dir/.env" ] && host_facts+="  • This project's .env file and the secrets in it.\n"
     [ -f "$project_dir/.mcp.json" ] \
@@ -422,13 +436,15 @@ if [ -z "${SANDBOX_NAME:-}" ]; then
         msg+="  • Install scripts and prompt injection (web pages, dependencies, data) run\n"
         msg+="    unconfined, with no egress filter to stop exfiltration.\n"
         msg+="  • Mistakes (rm -rf, git push --force, dropping a database) hit real files and remotes.\n\n"
-        msg+="Isolation options:\n"
+        msg+="Isolation options, to pick from the risks of the project:\n"
         msg+="  1. sbx: microVM with its own Docker daemon, egress allowlist, credentials\n"
-        msg+="     injected by the proxy. Run from the project directory: sbx run claude\n"
-        msg+="  2. Dev Container: good with VS Code; use Docker-in-Docker rather than the host\n"
-        msg+="     socket, and add a firewall to restrict egress.\n"
+        msg+="     injected by the proxy. The one to use when the project runs containers or\n"
+        msg+="     reaches secrets or production. From the project directory: sbx run claude\n"
+        msg+="  2. Dev Container: for a project that runs no containers (Docker-in-Docker is\n"
+        msg+="     privileged, the host socket root-equivalent). Add a firewall to restrict egress.\n"
         msg+="  3. bubblewrap (Claude Code /sandbox): lightweight, confines Bash only, and Docker\n"
-        msg+="     commands must run outside it. Install bubblewrap and socat, then /sandbox\n"
+        msg+="     commands must run outside it: for low risks only. Install bubblewrap and\n"
+        msg+="     socat, then /sandbox\n"
     fi
     # No extra blank line when the banner already ends with one (no analysis text above).
     gap="\n"; [ "${msg: -4}" = '\n\n' ] && gap=""

@@ -16,7 +16,9 @@ Claude Code marketplace with two plugins: `agent-isolation` (the isolation warni
   exists. On the host it also shows sbx install steps when `sbx` is missing and KVM fixes on Linux
   (`AGENT_ISOLATION_SYSROOT` relocates `/dev/kvm`, `/etc/os-release` and `/var/run/docker.sock`
   for the tests), and, while no analysis can be shown, the facts it checks itself (`host_facts`:
-  existence of keys, logins, a Docker socket, never their content). On the host only, the
+  existence of keys, logins, a Docker socket, never their content). The same facts go as one line of text
+  (`host_situation`) into the analysis prompt, which names no isolation option: the model picks
+  one from the project risks and that line. On the host only, the
   `analyse` run regenerates `.claude/agent-isolation.local.txt` with a headless read only
   `claude -p` (`--restricted` when the installed version has it, retried once without it, deny
   list in `analysis_deny`), falling back to asking Claude in the session if that fails. The file
