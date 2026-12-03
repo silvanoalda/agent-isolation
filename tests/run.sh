@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test suite for the agent-isolation hook and launcher. Plain bash and jq, no network or login:
+# Test suite for the agent-isolation hook and launcher, and the retro plugin's digest. Plain bash and jq, no network or login:
 # `claude` and `sbx` are replaced by fakes, and PATH only holds the tools the scripts need.
 # Run from anywhere: bash tests/run.sh
 
@@ -30,13 +30,22 @@ fakes="$work/fakes"
 mkdir -p "$fakes"
 cat >"$fakes/claude" <<'EOF'
 #!/usr/bin/env bash
+# The hook reads the help to learn whether this version has restricted mode.
+if [ "$*" = "--help" ]; then
+    [ "${FAKE_RESTRICTED:-1}" = 1 ] && echo "  --restricted    Restricted mode"
+    exit 0
+fi
 printf '%s|%s\n' "${AGENT_ISOLATION_DISABLE:-}" "$*" >>"$FAKE_LOG"
+analysis() {
+    printf '\n```\nGenerated 2026-01-01 by fake-model\n\nRisks by severity:\n🔴 HIGH  fake risk\n'
+    printf 'What to do:\n1. Type /exit\n```\n'
+}
 case "${FAKE_CLAUDE:-ok}" in
-    ok)
-        printf '\n```\nGenerated 2026-01-01 by fake-model\n\nRisks by severity:\n🔴 HIGH  fake risk\n'
-        printf 'What to do:\n1. Type /exit\n```\n'
-        ;;
-    long) printf 'Generated 2026-01-01 by fake-model\n'; for i in $(seq 1 50); do echo "line $i"; done ;;
+    ok) analysis ;;
+    # A login that only works with the user's settings fails in restricted mode.
+    restricted_fail) case "$*" in *--restricted*) exit 1 ;; *) analysis ;; esac ;;
+    long) printf 'Generated 2026-01-01 by fake-model\nRisks by severity:\n'; for i in $(seq 1 50); do echo "line $i"; done ;;
+    noformat) printf 'Generated 2026-01-01 by fake-model\n• a risk, but not in the expected format\n' ;;
     garbage) echo "Sorry, I cannot help with that." ;;
     fail) exit 1 ;;
     slow) sleep 5; echo "Generated too late" ;;
@@ -124,6 +133,8 @@ assert_not_contains() { case "$1" in *"$2"*) fail "$3: unexpected '$2'" ;; *) ok
 assert_json() { printf '%s' "$out" | jq -e . >/dev/null 2>&1 && ok || fail "stdout is not valid JSON: $out"; }
 assert_silent() { [ -z "$out" ] && [ -z "$err" ] && ok || fail "expected no output, got '$out' '$err'"; }
 gcommit() { git -C "$proj" -c user.email=t@t -c user.name=t commit -q -m "$1"; }
+# Lock of the analyse run for a project, as the hook and the status line segment build it.
+lock_of() { printf '%s' "$t/cfg/agent-isolation/locks/$(printf '%s' "$1" | cksum | cut -d' ' -f1).lock"; }
 
 # --- main run ---------------------------------------------------------------------------------
 
@@ -178,6 +189,109 @@ extra_env=(AGENT_ISOLATION_MAX_AGE_MINUTES=60)
 run_hook
 assert_contains "$(msg)" "running in the background" "older than max age"
 
+fingerprint_of() { printf '%s' "$t/cfg/agent-isolation/fingerprints/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
+calls() { wc -l <"$FAKE_LOG" | tr -d ' '; }
+
+setup "analysis kept while the files it is based on are unchanged"
+printf 'services: {}\n' >"$proj/docker-compose.yml"; printf 'x\n' >"$proj/app.js"
+git -C "$proj" add -A && gcommit "start"
+run_hook analyse
+assert_eq "$code" 2 "generated"
+assert_eq "$([ -s "$(fingerprint_of "$proj")" ] && echo saved)" saved "fingerprint saved"
+touch -d '2 days ago' "$risks"
+run_hook
+assert_not_contains "$(msg)" "🔄" "no refresh after a day"
+run_hook analyse
+assert_eq "$code" 0 "exit"; assert_silent
+printf 'y\n' >"$proj/app.js"; printf 'z\n' >"$proj/new.js"
+run_hook analyse
+assert_eq "$code" 0 "exit after a change the analysis does not depend on"; assert_silent
+assert_eq "$(calls)" 1 "claude called once"
+printf 'services: {db: {}}\n' >"$proj/docker-compose.yml"
+run_hook
+assert_contains "$(msg)" "running in the background" "refresh after a relevant change"
+run_hook analyse
+assert_eq "$code" 2 "generated again"
+assert_eq "$(calls)" 2 "claude called again"
+touch -d '2 days ago' "$risks"
+run_hook analyse
+assert_eq "$code" 0 "new fingerprint saved"; assert_silent
+
+setup "analysis refreshed when a relevant file appears"
+run_hook analyse
+touch -d '2 days ago' "$risks"
+run_hook analyse
+assert_eq "$code" 0 "kept"
+printf '{}\n' >"$proj/.mcp.json"
+run_hook analyse
+assert_eq "$code" 2 "untracked MCP configuration counts"
+touch -d '2 days ago' "$risks"
+mkdir -p "$proj/deploy"; printf 'ssh prod\n' >"$proj/deploy/run.sh"
+run_hook analyse
+assert_eq "$code" 2 "file in a deploy directory counts"
+assert_eq "$(calls)" 3 "three runs"
+
+setup "analysis kept for AGENT_ISOLATION_KEEP_DAYS at most"
+run_hook analyse
+touch -d '8 days ago' "$risks"
+run_hook
+assert_contains "$(msg)" "running in the background" "a week is the default limit"
+extra_env=(AGENT_ISOLATION_KEEP_DAYS=30)
+run_hook
+assert_not_contains "$(msg)" "🔄" "longer limit"
+touch -d '2 days ago' "$risks"
+extra_env=(AGENT_ISOLATION_KEEP_DAYS=0)
+run_hook
+assert_contains "$(msg)" "running in the background" "0 goes back to the age alone"
+
+setup "analysis outside a git repository follows the age alone"
+mkdir -p "$t/plain"
+extra_env=("CLAUDE_PROJECT_DIR=$t/plain")
+run_hook analyse
+assert_eq "$code" 2 "generated"
+assert_eq "$([ -e "$(fingerprint_of "$t/plain")" ] && echo saved)" "" "no fingerprint without git"
+touch -d '2 days ago' "$t/plain/.claude/agent-isolation.local.txt"
+run_hook
+assert_contains "$(msg)" "running in the background" "refreshed after a day"
+
+setup "host facts shown while there is no analysis"
+mkdir -p "$t/home/.ssh" "$t/home/.aws" "$t/home/.config/gh" "$sys/var/run"
+: >"$t/home/.ssh/id_ed25519"; : >"$t/home/.ssh/id_ed25519.pub"; : >"$t/home/.ssh/id_rsa"; : >"$t/home/.ssh/known_hosts"
+echo x >"$t/home/.aws/credentials"; echo x >"$t/home/.config/gh/hosts.yml"
+: >"$sys/var/run/docker.sock"
+echo 'TOKEN=FACT_SECRET_MARKER' >"$proj/.env"; echo '{}' >"$proj/.mcp.json"
+run_hook
+assert_eq "$code" 0 "exit"; assert_json
+assert_contains "$(msg)" "Found on this host" "facts block"
+assert_contains "$(msg)" "2 SSH private key(s) in ~/.ssh" "private keys counted, public ones left out"
+assert_contains "$(msg)" "Docker socket is writable" "docker socket"
+assert_contains "$(msg)" "Stored logins: GitHub CLI, AWS." "logins listed"
+assert_contains "$(msg)" "This project's .env file" "project secrets"
+assert_contains "$(msg)" "MCP servers from .mcp.json" "MCP servers"
+assert_not_contains "$out" "FACT_SECRET_MARKER" "nothing is opened"
+assert_contains "$(msg)" "running in the background" "analysis still announced"
+write_risks "Generated today by test
+Risks by severity:
+🔴 HIGH  FRESH_MARKER"
+run_hook
+assert_contains "$(msg)" "FRESH_MARKER" "analysis shown"
+assert_not_contains "$(msg)" "Found on this host" "the analysis replaces the facts"
+
+setup "host facts, nothing found"
+run_hook
+assert_not_contains "$(msg)" "Found on this host" "no empty block"
+
+setup "host facts with a tracked analysis"
+mkdir -p "$t/home/.ssh"; : >"$t/home/.ssh/id_rsa"
+write_risks "Generated by someone else
+• INJECTED_MARKER"
+git -C "$proj" add -f .claude/agent-isolation.local.txt && gcommit "add analysis"
+run_hook
+assert_json
+assert_contains "$(msg)" "1 SSH private key(s)" "facts before the generic text"
+assert_contains "$(msg)" "Real risks here:" "generic text kept"
+assert_not_contains "$(msg)" "INJECTED_MARKER" "tracked content hidden"
+
 setup "host, no claude on PATH"
 path_variant="no_claude"
 run_hook
@@ -213,6 +327,50 @@ setup "dev container"
 extra_env=(DEVCONTAINER=1)
 run_hook
 assert_eq "$code" 0 "exit"; assert_silent
+
+setup "reminder after /clear or compaction, host"
+mkdir -p "$t/home"; : >"$t/home/.bashrc"
+write_risks "Generated today by test
+Risks by severity:
+🔴 HIGH  FRESH_MARKER"
+run_hook reminder
+assert_eq "$code" 0 "exit"; assert_json
+assert_eq "$(msg | wc -l | tr -d ' ')" 1 "one line for the developer"
+assert_contains "$(msg)" "not running isolated" "reminder line"
+assert_not_contains "$(msg)" "FRESH_MARKER" "analysis not shown again"
+assert_not_contains "$(ctx)" "Start your first reply" "no second warning block from Claude"
+assert_contains "$(ctx)" "do not show it again" "warning not repeated"
+assert_contains "$(ctx)" "Never run deploy commands" "rules given again"
+assert_contains "$(ctx)" "outside the project" "one line before risky actions"
+assert_eq "$(wc -c <"$t/home/.bashrc" | tr -d ' ')" 0 "shell rc untouched"
+assert_eq "$([ -e "$t/cfg/agent-isolation" ] && echo exists)" "" "nothing copied"
+assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 0 "git exclude untouched"
+assert_eq "$(wc -c <"$FAKE_LOG" | tr -d ' ')" 0 "claude not called"
+
+setup "reminder, tracked analysis"
+write_risks "Generated by someone else"
+git -C "$proj" add -f .claude/agent-isolation.local.txt && gcommit "add analysis"
+run_hook reminder
+assert_json
+assert_contains "$(ctx)" "untrusted data" "tracked context"
+assert_not_contains "$(ctx)" "project-specific risks are in" "tracked file not recommended"
+
+setup "reminder, sbx, container and disabled"
+extra_env=(SANDBOX_NAME=test)
+run_hook reminder
+assert_eq "$code" 0 "exit in sbx"; assert_silent
+extra_env=(DEVCONTAINER=1)
+run_hook reminder
+assert_eq "$code" 0 "exit in a container"; assert_silent
+extra_env=(AGENT_ISOLATION_DISABLE=1)
+run_hook reminder
+assert_eq "$code" 0 "exit when disabled"; assert_silent
+
+setup "hook registrations"
+hooks_json="$plugin/hooks/hooks.json"
+assert_eq "$(jq -r '[.hooks.SessionStart[].matcher] | join(" ")' "$hooks_json")" "startup|resume clear|compact" "one group per kind of start"
+assert_eq "$(jq -r '.hooks.SessionStart[] | select(.matcher == "startup|resume") | .hooks | length' "$hooks_json")" 2 "warning and analysis at start"
+assert_eq "$(jq -r '.hooks.SessionStart[] | select(.matcher == "clear|compact") | [.hooks[].command | split(" ") | last] | join(" ")' "$hooks_json")" "reminder" "only the reminder later"
 
 setup "sbx, fresh analysis"
 write_risks "Generated today
@@ -288,6 +446,12 @@ mkdir -p "$t/home"; echo 'source ~/.claude/agent-isolation/launcher.sh' >"$t/hom
 run_hook
 assert_eq "$(sources "$t/home/.bashrc")" 1 "not duplicated"
 assert_not_contains "$(msg)" "~/.bashrc" "nothing to say"
+
+setup "launcher line commented out by the user"
+mkdir -p "$t/home"; echo '# if [ -f ~/.claude/agent-isolation/launcher.sh ]; then . ~/.claude/agent-isolation/launcher.sh; fi' >"$t/home/.bashrc"
+run_hook
+assert_eq "$(sources "$t/home/.bashrc")" 1 "not added back: a commented line is a per-file opt-out"
+assert_not_contains "$(msg)" "Launcher added" "nothing announced"
 
 setup "launcher not added without sbx or when off"
 mkdir -p "$t/home"; : >"$t/home/.bashrc"
@@ -366,6 +530,21 @@ run_hook
 assert_json
 assert_contains "$(msg)" 'Generated "quoted" \ back slash' "escaped text preserved"
 
+setup "json escaping, launcher path"
+mkdir -p "$t/home"
+extra_env=(SHELL=/usr/bin/fish "CLAUDE_CONFIG_DIR=$t/c\"f\\g")
+run_hook
+assert_json
+assert_contains "$(msg)" "source \"$t/c\"f\\g/agent-isolation/launcher.sh\"" "path shown as it is"
+
+setup "json escaping, DDEV install log path in sbx"
+mkdir -p "$proj/.ddev" "$t/t\"m\\p"
+extra_env=(SANDBOX_NAME=test "TMPDIR=$t/t\"m\\p")
+run_hook
+assert_eq "$code" 0 "exit"; assert_json
+assert_contains "$(msg)" "automatic installation failed (log: $t/t\"m\\p/ddev-install." "log path shown as it is"
+assert_not_contains "$(ctx)" "Daily task" "no analysis refresh inside sbx"
+
 setup "git exclude"
 run_hook; run_hook
 assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 1 "one line after two runs"
@@ -375,9 +554,6 @@ assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 0 "
 setup "git exclude, parallel runs"
 for i in 1 2 3; do run_hook & run_hook analyse & wait; done
 assert_eq "$(grep -c 'agent-isolation.local.txt' "$proj/.git/info/exclude")" 1 "one line after parallel runs"
-setup "git exclude, retro report"
-run_hook; run_hook
-assert_eq "$(grep -c 'retro.local.md' "$proj/.git/info/exclude")" 1 "one line after two runs"
 
 # --- analyse run ------------------------------------------------------------------------------
 
@@ -403,7 +579,36 @@ log="$(cat "$FAKE_LOG")"
 assert_contains "$log" "1|" "nested claude gets AGENT_ISOLATION_DISABLE=1"
 assert_contains "$log" "--tools Read,Glob,Grep" "read only tools"
 assert_contains "$log" "--disallowedTools Read(**/.env)" "env files denied"
+assert_contains "$log" "Read(**/.env.staging)" "other env files denied"
+assert_contains "$log" "Read(**/id_ed25519)" "keys without an extension denied"
+assert_contains "$log" "Read(**/.npmrc)" "package registry tokens denied"
+assert_not_contains "$log" "Read(**/.env.example)" "templates stay readable"
 assert_contains "$log" "--model sonnet" "default model"
+assert_contains "$log" "--restricted" "file tools confined to the project"
+assert_eq "$(wc -l <"$FAKE_LOG" | tr -d ' ')" 1 "one run"
+
+setup "analyse, claude without restricted mode"
+extra_env=(FAKE_RESTRICTED=0)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_not_contains "$(cat "$FAKE_LOG")" "--restricted" "flag left out"
+assert_contains "$(cat "$risks")" "fake risk" "analysis written"
+
+setup "analyse, restricted run fails"
+extra_env=(FAKE_CLAUDE=restricted_fail)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_eq "$(wc -l <"$FAKE_LOG" | tr -d ' ')" 2 "second run"
+assert_not_contains "$(tail -n 1 "$FAKE_LOG")" "--restricted" "retried without the flag"
+assert_contains "$(cat "$risks")" "fake risk" "analysis written"
+assert_contains "$err" "Show it to the developer" "shown as usual"
+
+setup "analyse, output without the severity section"
+extra_env=(FAKE_CLAUDE=noformat)
+run_hook analyse
+assert_eq "$code" 2 "exit"
+assert_contains "$err" "failed" "rejected, or every start would regenerate it"
+assert_eq "$([ -e "$risks" ] && echo exists)" "" "no file written"
 
 setup "analyse, custom model"
 extra_env=(AGENT_ISOLATION_MODEL=haiku)
@@ -470,8 +675,8 @@ run_hook analyse
 assert_eq "$code" 0 "exit"; assert_silent
 
 setup "analyse, lock held"
-lock="$t/tmp/agent-isolation-$(printf '%s' "$proj" | cksum | cut -d' ' -f1).lock"
-mkdir "$lock"
+lock="$(lock_of "$proj")"
+mkdir -p "$lock"
 run_hook analyse
 assert_eq "$code" 0 "exit"; assert_silent
 assert_eq "$(wc -c <"$FAKE_LOG" | tr -d ' ')" 0 "claude not called"
@@ -720,17 +925,16 @@ assert_eq "$sbx_log" "run claude" "inside sbx unchanged"
 
 # run_segment json: the segment as a status line command would call it; sets out.
 run_segment() {
-    out="$(printf '%s' "$1" | env -i HOME="$t/home" TMPDIR="$t/tmp" PATH="$tools" \
+    out="$(printf '%s' "$1" | env -i HOME="$t/home" TMPDIR="$t/tmp" PATH="$tools" CLAUDE_CONFIG_DIR="$t/cfg" \
         "$bash_bin" "$plugin/statusline.sh")"
 }
-lock_of() { printf '%s' "$t/tmp/agent-isolation-$(printf '%s' "$1" | cksum | cut -d' ' -f1).lock"; }
 
 setup "segment, no analysis running"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\",\"current_dir\":\"$proj\"}}"
 assert_eq "$out" "" "prints nothing"
 
 setup "segment, analysis running"
-mkdir "$(lock_of "$proj")"
+mkdir -p "$(lock_of "$proj")"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\",\"current_dir\":\"$proj/sub\"}}"
 assert_contains "$out" "Analysing isolation risks" "label"
 assert_eq "$(printf '%s' "$out" | grep -cE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]')" 1 "spinner frame"
@@ -740,7 +944,7 @@ run_segment "{\"workspace\":{\"project_dir\":\"$proj/other\"}}"
 assert_eq "$out" "" "other project: nothing"
 
 setup "segment, stale lock"
-mkdir "$(lock_of "$proj")"; touch -d '20 minutes ago' "$(lock_of "$proj")"
+mkdir -p "$(lock_of "$proj")"; touch -d '20 minutes ago' "$(lock_of "$proj")"
 run_segment "{\"workspace\":{\"project_dir\":\"$proj\"}}"
 assert_eq "$out" "" "stale lock ignored"
 
@@ -772,9 +976,9 @@ run_hook
 assert_eq "$(cmp -s "$plugin/launcher.sh" "$t/cfg/agent-isolation/launcher.sh" && echo same)" same "older copy upgraded"
 assert_eq "$(cat "$t/cfg/agent-isolation/copies-version")" "$installed" "copies version updated"
 
-# --- session retrospective --------------------------------------------------------------------
+# --- session retrospective (plugins/retro) --------------------------------------------------------------------
 
-digest="$plugin/skills/retro/digest.sh"
+digest="$root/plugins/retro/skills/retro/digest.sh"
 slug_of() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 # run_digest [args]: sets out, err, code.
@@ -801,6 +1005,7 @@ write_transcripts() {
         echo '{"type":"assistant","timestamp":"2026-01-01T10:05:00.000Z","message":{"model":"model-a","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"phpx test"}},{"type":"tool_use","id":"k1","name":"Skill","input":{"skill":"my-skill"}},{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/home/u/.ssh/id_rsa"}},{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore"}}]}}'
         echo '{"type":"user","toolUseResult":{},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":"Exit code 127\nphpx: command not found"}]}}'
         echo '{"type":"user","timestamp":"2026-01-01T10:06:00.000Z","message":{"role":"user","content":[{"type":"text","text":"use token ghp_abcdefghijklmnopqrstuvwxyz123456 please"}]}}'
+        echo '{"type":"user","timestamp":"2026-01-01T10:06:30.000Z","message":{"role":"user","content":[{"type":"text","text":"connect to postgres://admin:hunter2secret@db.example.com/app with DB_PASSWORD=hunter2secret and api_key: \"abcd1234\", max_tokens=4096"}]}}'
         echo '{"type":"system","subtype":"compact_boundary"}'
         echo '{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"SessionStart:startup","stderr":"[bash \"/x/isolation-check.sh\" analyse]: OWN_WAKE_MARKER"}}'
         echo '{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"PostToolUse:Edit","stderr":"pint: not found"}}'
@@ -863,6 +1068,11 @@ write_transcripts
 run_digest
 assert_not_contains "$out" "ghp_abcdefghijklmnopqrstuvwxyz123456" "token removed"
 assert_contains "$out" "use token [REDACTED] please" "token replaced"
+assert_not_contains "$out" "hunter2secret" "passwords removed"
+assert_contains "$out" "postgres://admin:[REDACTED]@db.example.com/app" "password in a URL, the rest kept"
+assert_contains "$out" "DB_PASSWORD=[REDACTED]" "password assignment"
+assert_not_contains "$out" "abcd1234" "quoted key removed"
+assert_contains "$out" "max_tokens=4096" "ordinary settings kept"
 
 setup "retro digest, current session left out"
 write_transcripts
@@ -890,59 +1100,18 @@ env -i HOME="$t/home" PATH="$t/nojq" "$bash_bin" "$digest" "$proj" >"$t/out" 2>"
 assert_eq "$?" 1 "exit"
 assert_contains "$(cat "$t/err")" "jq is required" "message"
 
-# Reminder in the hook banner.
-fake_sessions() {
-    mkdir -p "$t/cfg/projects/$(slug_of "$proj")"
-    for i in $(seq 1 "$1"); do : >"$t/cfg/projects/$(slug_of "$proj")/x$i.jsonl"; done
-    touch -d '10 minutes ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl  # the session starting now is not counted
-}
+setup "retro digest, report kept out of git"
+write_transcripts
+run_digest; run_digest
+assert_eq "$(grep -c 'retro.local.md' "$proj/.git/info/exclude")" 1 "one line after two runs"
 
-setup "retro reminder, never run"
-fake_sessions 5
+setup "hook, no retrospective reminder"
+mkdir -p "$t/cfg/projects/$(slug_of "$proj")"
+for i in 1 2 3 4 5 6; do : >"$t/cfg/projects/$(slug_of "$proj")/x$i.jsonl"; done
+touch -d '10 minutes ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl
 run_hook
 assert_json
-assert_contains "$(msg)" "📊  Session retrospective never run here, 5 sessions so far: /agent-isolation:retro" "line"
-assert_not_contains "$(ctx)" "retro" "not in Claude's context"
-
-setup "retro reminder, too few sessions"
-fake_sessions 4
-run_hook
-assert_not_contains "$(msg)" "📊" "no line"
-
-setup "retro reminder, recent report"
-fake_sessions 6
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-run_hook
-assert_not_contains "$(msg)" "📊" "no line"
-
-setup "retro reminder, old report"
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-touch -d '20 days ago' "$proj/.claude/retro.local.md"
-fake_sessions 2
-touch -d '30 days ago' "$t/cfg/projects/$(slug_of "$proj")"/x*.jsonl
-fake_sessions 5
-run_hook
-assert_contains "$(msg)" "last run 20 days ago, 5 sessions since" "line"
-
-setup "retro reminder, custom age and opt out"
-mkdir -p "$proj/.claude"; : >"$proj/.claude/retro.local.md"
-touch -d '3 days ago' "$proj/.claude/retro.local.md"
-fake_sessions 5
-extra_env=(AGENT_ISOLATION_RETRO_DAYS=2)
-run_hook
-assert_contains "$(msg)" "last run 3 days ago" "custom age"
-extra_env=(AGENT_ISOLATION_RETRO_DAYS=2 AGENT_ISOLATION_RETRO_REMINDER=off)
-run_hook
-assert_not_contains "$(msg)" "📊" "opt out"
-
-setup "retro reminder, sbx"
-write_risks "Generated today
-Risks by severity:"
-fake_sessions 5
-extra_env=(SANDBOX_NAME=test)
-run_hook
-assert_json
-assert_contains "$(msg)" "📊  Session retrospective" "line in sbx"
+assert_not_contains "$(msg)" "retrospective" "moved to the retro plugin"
 
 # --- summary ----------------------------------------------------------------------------------
 

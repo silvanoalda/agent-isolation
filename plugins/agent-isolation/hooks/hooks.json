@@ -2,6 +2,7 @@
   "hooks": {
     "SessionStart": [
       {
+        "matcher": "startup|resume",
         "hooks": [
           {
             "type": "command",
@@ -13,6 +14,16 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/isolation-check.sh\" analyse",
             "timeout": 180,
             "asyncRewake": true
+          }
+        ]
+      },
+      {
+        "matcher": "clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/isolation-check.sh\" reminder",
+            "timeout": 30
           }
         ]
       }

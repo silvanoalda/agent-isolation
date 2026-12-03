@@ -23,6 +23,15 @@ if [ ! -d "$projects/$slug" ]; then
     [ -n "$top" ] && slug="$(printf '%s' "$top" | sed 's/[^A-Za-z0-9]/-/g')"
 fi
 
+# Keep the report the skill writes out of git without touching the project's .gitignore.
+exclude_file="$(git -C "$project_dir" rev-parse --git-path info/exclude 2>/dev/null)"
+if [ -n "$exclude_file" ]; then
+    case "$exclude_file" in /*) ;; *) exclude_file="$project_dir/$exclude_file" ;; esac
+    if ! grep -qxF retro.local.md "$exclude_file" 2>/dev/null; then
+        mkdir -p "$(dirname "$exclude_file")" && printf '%s\n' retro.local.md >>"$exclude_file"
+    fi
+fi
+
 sessions=()
 for d in "$projects/$slug" "$projects/$slug--claude-worktrees-"*; do
     [ -d "$d" ] || continue
@@ -43,7 +52,10 @@ summarise='
 def clip($n): if length > $n then .[0:$n] + "…" else . end;
 def oneline: gsub("[\\r\\n\\t]+"; " ") | gsub("  +"; " ") | ltrimstr(" ");
 def redact: gsub("(ghp_|gho_|ghs_|github_pat_|glpat-|xox[abp]-|sk-ant-|sk-|AKIA)[A-Za-z0-9_-]{8,}"; "[REDACTED]")
-    | gsub("[A-Za-z0-9+=_-]{40,}"; "[REDACTED]");
+    | gsub("[A-Za-z0-9+=_-]{40,}"; "[REDACTED]")
+    # Passwords in URLs (scheme://user:password@host) and in assignments (PASSWORD=..., token: ...).
+    | gsub("://(?<u>[^/:@\\s]+):[^@/\\s]+@"; "://\(.u):[REDACTED]@")
+    | gsub("(?<k>(?i:password|passwd|secret|token|api[_-]?key))(?<s>[\"\\x27]?\\s*[=:]\\s*[\"\\x27]?)(?!\\[REDACTED\\])[^\\s\"\\x27&,;]{4,}"; "\(.k)\(.s)[REDACTED]");
 def texts: .message.content
     | if type == "string" then [.] elif type == "array" then [.[] | select(.type == "text") | .text] else [] end;
 def result_text: .content

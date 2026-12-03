@@ -4,13 +4,18 @@
     "name": "Silvano Aldà"
   },
   "metadata": {
-    "description": "What your coding agent can reach on your host, and how isolating it protects you. For Claude Code."
+    "description": "Isolation warnings for coding agents on the host, and a session retrospective. For Claude Code."
   },
   "plugins": [
     {
       "name": "agent-isolation",
       "source": "./plugins/agent-isolation",
       "description": "What your coding agent can reach on your host, and how isolating it protects you. For Claude Code."
+    },
+    {
+      "name": "retro",
+      "source": "./plugins/retro",
+      "description": "Retrospective of this project's past Claude Code sessions, with ranked fixes. For Claude Code."
     }
   ]
 }
